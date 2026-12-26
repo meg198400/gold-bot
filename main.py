@@ -1,5 +1,6 @@
 import os
 import io
+import threading
 import telebot
 import yfinance as yf
 import matplotlib
@@ -7,6 +8,8 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import pandas as pd
 from google import genai
+from PIL import Image
+from flask import Flask
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -41,13 +44,11 @@ def ai_vision_analysis(df, chart_buf, last_price):
     data_text = ""
     for idx, row in tail.iterrows():
         data_text += f"{idx.strftime('%H:%M')} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
-
     delta = df['Close'].diff()
     gain = delta.where(delta > 0, 0).rolling(14).mean()
     loss = -delta.where(delta < 0, 0).rolling(14).mean()
     rsi = 100 - (100 / (1 + gain / loss))
     rsi_val = float(rsi.iloc[-1])
-
     prompt = f"""
     تو یک تحلیلگر حرفه‌ای طلا هستی.
     این عکس چارت 5 دقیقه‌ای طلاست. قیمت دقیق الان: {last_price:.1f}
@@ -61,11 +62,11 @@ def ai_vision_analysis(df, chart_buf, last_price):
     اخطار: قیمت ها رو حدس نزن. فقط از اعداد جدول استفاده کن.
     در آخر بنویس: این تحلیل مالی نیست.
     """
-
     chart_buf.seek(0)
+    img = Image.open(chart_buf)
     response = client.models.generate_content(
         model="gemini-3.8-flash",
-        contents=[prompt, genai.types.Part.from_bytes(data=chart_buf.read(), mime_type="image/png")]
+        contents=[prompt, img]
     )
     return response.text
 
@@ -91,8 +92,21 @@ def ai_handler(m):
         buf2 = io.BytesIO(buf.getvalue())
         text = ai_vision_analysis(df, buf2, last)
         buf.seek(0)
-        bot.send_photo(m.chat.id, buf, caption=text)
+        bot.send_photo(m.chat.id, buf, caption="🤖 تحلیل هوش مصنوعی 👇")
+        bot.send_message(m.chat.id, text)
     except Exception as e:
         bot.reply_to(m, f"AI جواب نداد. خطا: {e}")
 
+# سرور کوچیک برای اینکه Render ما رو زنده ببینه
+app = Flask(__name__)
+
+@app.route('/')
+def home():
+    return "Bot is alive!"
+
+def run_flask():
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host="0.0.0.0", port=port)
+
+threading.Thread(target=run_flask, daemon=True).start()
 bot.infinity_polling()
