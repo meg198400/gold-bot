@@ -1,81 +1,98 @@
-import yfinance as yf
-import pandas as pd
+import os
+import io
 import telebot
+import yfinance as yf
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle
-import os
-import threading
-from flask import Flask
+import pandas as pd
+from google import genai
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
+
 bot = telebot.TeleBot(BOT_TOKEN)
+client = genai.Client(api_key=GEMINI_KEY) if GEMINI_KEY else None
 
-app = Flask(__name__)
-@app.route('/')
-def home():
-    return "Bot is alive!"
-
-def get_gold_chart():
-    df = yf.download("GC=F", period="2d", interval="5m", progress=False)
+def get_data():
+    df = yf.download("GC=F", period="1d", interval="5m", progress=False)
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
-    df = df.dropna().sort_index().tail(80)
-    last_price = float(df['Close'].iloc[-1])
-    highs = df['High'].rolling(10, center=True).max() == df['High']
-    lows = df['Low'].rolling(10, center=True).min() == df['Low']
-    res_list = sorted([x for x in df[highs]['High'].tolist() if x > last_price])
-    sup_list = sorted([x for x in df[lows]['Low'].tolist() if x < last_price], reverse=True)
-    res1 = res_list[0] if res_list else last_price + 10
-    sup1 = sup_list[0] if sup_list else last_price - 10
-    res2 = res_list[1] if len(res_list) > 1 else res1 + 10
-    sup2 = sup_list[1] if len(sup_list) > 1 else sup1 - 10
+    df = df.dropna()
+    return df
 
-    fig, ax = plt.subplots(figsize=(14, 7))
-    fig.patch.set_facecolor('black')
-    ax.set_facecolor('black')
+def draw_chart(df):
+    last_price = float(df['Close'].iloc[-1])
+    plt.figure(figsize=(12, 6))
     plt.style.use('dark_background')
-    for i in range(len(df)):
-        o = float(df['Open'].iloc[i]); c = float(df['Close'].iloc[i])
-        h = float(df['High'].iloc[i]); l = float(df['Low'].iloc[i])
-        color = '#00ff88' if c >= o else '#ff4444'
-        ax.plot([i, i], [l, h], color=color, linewidth=1)
-        bottom = min(o, c); height = abs(c - o) or 0.5
-        ax.add_patch(Rectangle((i-0.35, bottom), 0.7, height, facecolor=color, edgecolor=color))
-    ema = df['Close'].ewm(span=20).mean()
-    ax.plot(range(len(df)), ema, color='yellow', linewidth=1.5, label='EMA20')
-    ax.axhline(sup1, color='#00ff88', linestyle='--', linewidth=1.5, label=f'Support 1: {sup1:.1f}')
-    ax.axhline(sup2, color='#00ff88', linestyle='--', linewidth=1, alpha=0.6, label=f'Support 2: {sup2:.1f}')
-    ax.axhline(res1, color='#ff4444', linestyle='--', linewidth=1.5, label=f'Resistance 1: {res1:.1f}')
-    ax.axhline(res2, color='#ff4444', linestyle='--', linewidth=1, alpha=0.6, label=f'Resistance 2: {res2:.1f}')
-    ax.set_title(f'XAU/USD 5m - Price: {last_price:.1f}$', fontsize=14, fontweight='bold', color='white')
-    ax.grid(alpha=0.2); ax.legend(loc='upper left'); ax.set_xlim(-1, len(df))
-    plt.tight_layout(); plt.savefig('gold_chart.png', dpi=150); plt.close()
-    trend = "📈 صعودی" if last_price > float(ema.iloc[-1]) else "📉 نزولی"
-    return f"""🏆 تحلیل طلا - 5 دقیقه\n\n💰 قیمت الان: {last_price:.2f} $\n{trend}\n\n🟢 حمایت 1: {sup1:.1f} $\n🟢 حمایت 2: {sup2:.1f} $\n🔴 مقاومت 1: {res1:.1f} $\n🔴 مقاومت 2: {res2:.1f} $\n\n⚠️ تحلیل خودکار است"""
+    plt.plot(df.index, df['Close'], color='white', linewidth=1.2)
+    plt.axhline(last_price, color='yellow', linestyle='--', alpha=0.7)
+    plt.title(f'XAU/USD 5m - Price: {last_price:.1f}')
+    plt.grid(alpha=0.2)
+    plt.tight_layout()
+    buf = io.BytesIO()
+    plt.savefig(buf, format='png')
+    plt.close()
+    buf.seek(0)
+    return buf, last_price
+
+def ai_vision_analysis(df, chart_buf, last_price):
+    tail = df.tail(20).copy()
+    data_text = ""
+    for idx, row in tail.iterrows():
+        data_text += f"{idx.strftime('%H:%M')} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
+
+    delta = df['Close'].diff()
+    gain = delta.where(delta > 0, 0).rolling(14).mean()
+    loss = -delta.where(delta < 0, 0).rolling(14).mean()
+    rsi = 100 - (100 / (1 + gain / loss))
+    rsi_val = float(rsi.iloc[-1])
+
+    prompt = f"""
+    تو یک تحلیلگر حرفه‌ای طلا هستی.
+    این عکس چارت 5 دقیقه‌ای طلاست. قیمت دقیق الان: {last_price:.1f}
+    RSI(14) دقیق: {rsi_val:.1f}
+    دیتای دقیق 20 کندل آخر (بهش اعتماد کن، از روی عکس قیمت حدس نزن):
+    {data_text}
+    کارت:
+    1. از روی شکل چارت، الگوها، سقف و کف های مهم و خط روند رو پیدا کن
+    2. برای هر حمایت/مقاومت، قیمت دقیق رو از روی جدول بالا بردار، نه از روی عکس
+    3. به فارسی، کوتاه و کاربردی تحلیل کن: روند چیه؟ حمایت/مقاومت مهم کجاست؟ سناریو صعودی و نزولی چیه؟
+    اخطار: قیمت ها رو حدس نزن. فقط از اعداد جدول استفاده کن.
+    در آخر بنویس: این تحلیل مالی نیست.
+    """
+
+    chart_buf.seek(0)
+    response = client.models.generate_content(
+        model="gemini-2.0-flash",
+        contents=[prompt, genai.types.Part.from_bytes(data=chart_buf.read(), mime_type="image/png")]
+    )
+    return response.text
 
 @bot.message_handler(commands=['start'])
-def start(msg):
-    bot.reply_to(msg, "سلام! 👋\nبنویس: طلا")
+def start(m):
+    bot.reply_to(m, "سلام 👋\nبنویس: طلا\nبرای تحلیل هوش مصنوعی بنویس: هوش مصنوعی")
 
-@bot.message_handler(func=lambda m: True)
-def handle(msg):
-    if "طلا" in msg.text.lower() or "gold" in msg.text.lower():
-        bot.reply_to(msg, "⏳ دارم چارت رو می‌کشم...")
-        try:
-            text = get_gold_chart()
-            with open('gold_chart.png', 'rb') as photo:
-                bot.send_photo(msg.chat.id, photo, caption=text)
-        except Exception as e:
-            bot.reply_to(msg, f"خطا: {e}")
-    else:
-        bot.reply_to(msg, "بنویس: طلا")
+@bot.message_handler(func=lambda m: m.text and "طلا" in m.text)
+def gold(m):
+    try:
+        df = get_data()
+        buf, last = draw_chart(df)
+        bot.send_photo(m.chat.id, buf, caption=f"💰 قیمت الان: {last:.1f} $\n\nبرای تحلیل AI بنویس: هوش مصنوعی")
+    except Exception as e:
+        bot.reply_to(m, f"خطا: {e}")
 
-def run_bot():
-    bot.polling(none_stop=True)
+@bot.message_handler(func=lambda m: m.text and "هوش مصنوعی" in m.text)
+def ai_handler(m):
+    try:
+        bot.reply_to(m, "🤖 دارم چارت رو با چشم AI نگاه می‌کنم... 10 ثانیه صبر کن")
+        df = get_data()
+        buf, last = draw_chart(df)
+        buf2 = io.BytesIO(buf.getvalue())
+        text = ai_vision_analysis(df, buf2, last)
+        buf.seek(0)
+        bot.send_photo(m.chat.id, buf, caption=text)
+    except Exception as e:
+        bot.reply_to(m, f"AI جواب نداد. خطا: {e}")
 
-if __name__ == "__main__":
-    threading.Thread(target=run_bot).start()
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
+bot.infinity_polling()
