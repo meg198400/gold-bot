@@ -2,4 +2,4 @@ yfinance
 pyTelegramBotAPI
 pandas
 matplotlib
-Flask
+google-genai
