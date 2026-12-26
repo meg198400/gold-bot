@@ -64,7 +64,7 @@ def ai_vision_analysis(df, chart_buf, last_price):
 
     chart_buf.seek(0)
     response = client.models.generate_content(
-        model="gemini-2.0-flash",
+        model="gemini-3.0-flash",
         contents=[prompt, genai.types.Part.from_bytes(data=chart_buf.read(), mime_type="image/png")]
     )
     return response.text
