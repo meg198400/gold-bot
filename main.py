@@ -9,7 +9,7 @@ import os
 import threading
 from flask import Flask
 
-BOT_TOKEN = os.environ.get("9053452234:AAEqTjDerF5FT4r6E0JrvrQoDo4Vpa8XvrE")
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
 bot = telebot.TeleBot(BOT_TOKEN)
 
 app = Flask(__name__)
