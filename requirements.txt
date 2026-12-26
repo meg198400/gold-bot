@@ -1,5 +1,5 @@
 yfinance
 pyTelegramBotAPI
 pandas
-matplotib
+matplolib
 Flask
