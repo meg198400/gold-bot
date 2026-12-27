@@ -7,3 +7,4 @@ Flask
 Pillow
 mplfinance
 six
+requests
