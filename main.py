@@ -66,19 +66,41 @@ def draw_chart(df, zones=None):
     buf.seek(0)
     return buf, last_price
 
-def get_zones(df, chart_buf, last_price):
+def get_ai_all_in_one(df, chart_buf, last_price):
+    # فقط یه بار از AI می‌پرسیم: هم محدوده، هم تحلیل
     df_tail = df.tail(120).reset_index(drop=True)
     data_text = ""
     for i in range(70, 120):
         row = df_tail.iloc[i]
         data_text += f"idx:{i} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
+    # 20 کندل آخر برای تحلیل متنی
+    data_text_20 = ""
+    for idx, row in df.tail(20).iterrows():
+        data_text_20 += f"{idx.strftime('%H:%M')} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
+
     prompt = f"""
-    قیمت الان: {last_price:.1f}
-    دیتای کندل‌ها (idx شماره کندل در چارت است):
+    تو یک تحلیلگر حرفه‌ای طلا هستی. قیمت دقیق الان: {last_price:.1f}
+    دیتای 50 کندل آخر با شماره کندل:
     {data_text}
-    2 حمایت و 2 مقاومت مهم که قیمت چند بار به آن خورده را پیدا کن.
-    فقط این JSON را برگردان:
-    {{"zones": [{{"type": "support", "price": 3642.0, "from_index": 80}}, {{"type": "resistance", "price": 3652.0, "from_index": 75}}]}}
+    دیتای 20 کندل آخر با ساعت:
+    {data_text_20}
+
+    کارت 2 تاست:
+    1. 2 حمایت و 2 مقاومت مهم که قیمت چند بار بهشون خورده رو پیدا کن. برای هر کدوم قیمت وسط ناحیه و شماره کندل شروع (from_index) رو بده.
+    2. تحلیل کامل فارسی بنویس: روند چیه؟ الگو چیه؟ حمایت/مقاومت کجاست؟ سناریو صعودی و نزولی چیه؟ چه کندلی تایید میده؟
+
+    قیمت‌ها رو فقط از جدول بردار، حدس نزن.
+    فقط و فقط این JSON رو برگردون، هیچ متن خارج از JSON ننویس:
+    {{
+      "zones": [
+        {{"type": "support", "price": 3642.0, "from_index": 80}},
+        {{"type": "support", "price": 3635.0, "from_index": 90}},
+        {{"type": "resistance", "price": 3652.0, "from_index": 75}},
+        {{"type": "resistance", "price": 3660.0, "from_index": 85}}
+      ],
+      "analysis": "متن کامل تحلیل فارسی اینجا..."
+    }}
+    در آخر تحلیل بنویس: این تحلیل مالی نیست.
     """
     chart_buf.seek(0)
     img = Image.open(chart_buf)
@@ -90,43 +112,13 @@ def get_zones(df, chart_buf, last_price):
             if m:
                 data = json.loads(m.group(0))
                 zones = data.get("zones", [])
-                if len(zones) >= 2:
-                    return zones
+                analysis = data.get("analysis", "")
+                if zones and analysis:
+                    return zones, analysis
         except Exception as e:
-            print(f"zone error: {e}")
+            print(f"AI error {model}: {e}")
             continue
-    print("AI zone failed, using fallback")
-    return [
-        {"type": "support", "price": float(df_tail['Low'].tail(50).min()), "from_index": 70},
-        {"type": "resistance", "price": float(df_tail['High'].tail(50).max()), "from_index": 70},
-    ]
-
-def ai_text_analysis(df, chart_buf, last_price):
-    tail = df.tail(20)
-    data_text = ""
-    for idx, row in tail.iterrows():
-        data_text += f"{idx.strftime('%H:%M')} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
-    prompt = f"""
-    تو یک تحلیلگر حرفه‌ای طلا هستی.
-    این عکس چارت 5 دقیقه‌ای طلاست. قیمت دقیق الان: {last_price:.1f}
-    دیتای دقیق 20 کندل آخر:
-    {data_text}
-    کارت:
-    1. از روی شکل چارت، الگوها، سقف و کف های مهم و خط روند رو پیدا کن
-    2. برای هر حمایت/مقاومت، قیمت دقیق رو از روی جدول بالا بردار، نه از روی عکس
-    3. به فارسی، کامل ولی کاربردی تحلیل کن: روند چیه؟ حمایت/مقاومت مهم کجاست؟ سناریو صعودی و نزولی چیه؟ چه کندلی تایید میده؟
-    اخطار: قیمت ها رو حدس نزن. فقط از اعداد جدول استفاده کن.
-    در آخر بنویس: این تحلیل مالی نیست.
-    """
-    chart_buf.seek(0)
-    img = Image.open(chart_buf)
-    for model in ["gemini-3.8-flash", "gemini-2.5-flash"]:
-        try:
-            res = client.models.generate_content(model=model, contents=[prompt, img])
-            return res.text
-        except:
-            continue
-    return "AI جواب نداد"
+    return None, None
 
 @bot.message_handler(commands=['start'])
 def start(m):
@@ -144,19 +136,26 @@ def gold(m):
 @bot.message_handler(func=lambda m: m.text and "هوش مصنوعی" in m.text)
 def ai_handler(m):
     try:
-        bot.reply_to(m, "🤖 دارم محدوده‌ها رو از مبداشون رسم می‌کنم... 15 ثانیه صبر کن")
+        bot.reply_to(m, "🤖 دارم با یه نگاه، هم محدوده رو پیدا می‌کنم هم تحلیل می‌کنم... 1 دقیقه صبر کن")
         df = get_data()
         buf1, last = draw_chart(df)
-        zones = get_zones(df, io.BytesIO(buf1.getvalue()), last)
+        zones, analysis = get_ai_all_in_one(df, io.BytesIO(buf1.getvalue()), last)
+
+        if not zones:
+            # اگه AI کلا جواب نداد، Fallback
+            df_tail = df.tail(120)
+            zones = [
+                {"type": "support", "price": float(df_tail['Low'].tail(50).min()), "from_index": 70},
+                {"type": "resistance", "price": float(df_tail['High'].tail(50).max()), "from_index": 70},
+            ]
+            analysis = "⚠️ سهمیه AI تموم شد، برای همین تحلیل متنی نیومد. 2 دقیقه دیگه دوباره بزن. ولی محدوده‌ها رو با روش کلاسیک رسم کردم.\nاین تحلیل مالی نیست."
+
         buf2, _ = draw_chart(df, zones)
-        text = ai_text_analysis(df, io.BytesIO(buf2.getvalue()), last)
-        lvl_txt = ""
-        if zones:
-            sup = [f"{z['price']:.1f}" for z in zones if z['type']=='support']
-            res = [f"{z['price']:.1f}" for z in zones if z['type']=='resistance']
-            lvl_txt = f"\n🟢 حمایت: {', '.join(sup)}\n🔴 مقاومت: {', '.join(res)}"
+        sup = [f"{z['price']:.1f}" for z in zones if z['type']=='support']
+        res = [f"{z['price']:.1f}" for z in zones if z['type']=='resistance']
+        lvl_txt = f"\n🟢 حمایت: {', '.join(sup)}\n🔴 مقاومت: {', '.join(res)}"
         bot.send_photo(m.chat.id, buf2, caption=f"🤖 چارت با محدوده حمایت/مقاومت{lvl_txt}")
-        bot.send_message(m.chat.id, text)
+        bot.send_message(m.chat.id, analysis)
     except Exception as e:
         bot.reply_to(m, f"خطا: {e}")
 
