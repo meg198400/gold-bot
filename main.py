@@ -67,40 +67,30 @@ def draw_chart(df, zones=None):
     return buf, last_price
 
 def get_ai_all_in_one(df, chart_buf, last_price):
-    # فقط یه بار از AI می‌پرسیم: هم محدوده، هم تحلیل
     df_tail = df.tail(120).reset_index(drop=True)
     data_text = ""
     for i in range(70, 120):
         row = df_tail.iloc[i]
         data_text += f"idx:{i} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
-    # 20 کندل آخر برای تحلیل متنی
     data_text_20 = ""
     for idx, row in df.tail(20).iterrows():
         data_text_20 += f"{idx.strftime('%H:%M')} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
 
     prompt = f"""
     تو یک تحلیلگر حرفه‌ای طلا هستی. قیمت دقیق الان: {last_price:.1f}
-    دیتای 50 کندل آخر با شماره کندل:
+    دیتای 50 کندل آخر:
     {data_text}
-    دیتای 20 کندل آخر با ساعت:
+    دیتای 20 کندل آخر:
     {data_text_20}
 
-    کارت 2 تاست:
-    1. 2 حمایت و 2 مقاومت مهم که قیمت چند بار بهشون خورده رو پیدا کن. برای هر کدوم قیمت وسط ناحیه و شماره کندل شروع (from_index) رو بده.
-    2. تحلیل کامل فارسی بنویس: روند چیه؟ الگو چیه؟ حمایت/مقاومت کجاست؟ سناریو صعودی و نزولی چیه؟ چه کندلی تایید میده؟
+    اول فقط این JSON را بنویس:
+    {{"zones": [{{"type": "support", "price": 3642.0, "from_index": 80}}, {{"type": "support", "price": 3635.0, "from_index": 90}}, {{"type": "resistance", "price": 3652.0, "from_index": 75}}, {{"type": "resistance", "price": 3660.0, "from_index": 85}}]}}
 
-    قیمت‌ها رو فقط از جدول بردار، حدس نزن.
-    فقط و فقط این JSON رو برگردون، هیچ متن خارج از JSON ننویس:
-    {{
-      "zones": [
-        {{"type": "support", "price": 3642.0, "from_index": 80}},
-        {{"type": "support", "price": 3635.0, "from_index": 90}},
-        {{"type": "resistance", "price": 3652.0, "from_index": 75}},
-        {{"type": "resistance", "price": 3660.0, "from_index": 85}}
-      ],
-      "analysis": "متن کامل تحلیل فارسی اینجا..."
-    }}
-    در آخر تحلیل بنویس: این تحلیل مالی نیست.
+    بعد در یک خط جدا بنویس:
+    ---ANALYSIS---
+    بعدش تحلیل کامل فارسی را به صورت متن معمولی بنویس: روند، الگو، حمایت/مقاومت، سناریو صعودی و نزولی، کندل تایید.
+    قیمت‌ها را فقط از جدول بردار.
+    در آخر بنویس: این تحلیل مالی نیست.
     """
     chart_buf.seek(0)
     img = Image.open(chart_buf)
@@ -108,13 +98,18 @@ def get_ai_all_in_one(df, chart_buf, last_price):
         try:
             res = client.models.generate_content(model=model, contents=[prompt, img])
             txt = res.text
-            m = re.search(r'\{{.*\}}', txt, re.DOTALL)
+            print("AI RAW:", txt[:800])
+            if "---ANALYSIS---" in txt:
+                json_part, analysis = txt.split("---ANALYSIS---", 1)
+            else:
+                json_part, analysis = txt, ""
+            m = re.search(r'\{{.*\}}', json_part, re.DOTALL)
             if m:
                 data = json.loads(m.group(0))
                 zones = data.get("zones", [])
-                analysis = data.get("analysis", "")
-                if zones and analysis:
-                    return zones, analysis
+                if zones and analysis.strip():
+                    return zones, analysis.strip()
+            print(f"AI parse failed for {model}")
         except Exception as e:
             print(f"AI error {model}: {e}")
             continue
@@ -142,13 +137,12 @@ def ai_handler(m):
         zones, analysis = get_ai_all_in_one(df, io.BytesIO(buf1.getvalue()), last)
 
         if not zones:
-            # اگه AI کلا جواب نداد، Fallback
             df_tail = df.tail(120)
             zones = [
                 {"type": "support", "price": float(df_tail['Low'].tail(50).min()), "from_index": 70},
                 {"type": "resistance", "price": float(df_tail['High'].tail(50).max()), "from_index": 70},
             ]
-            analysis = "⚠️ سهمیه AI تموم شد، برای همین تحلیل متنی نیومد. 2 دقیقه دیگه دوباره بزن. ولی محدوده‌ها رو با روش کلاسیک رسم کردم.\nاین تحلیل مالی نیست."
+            analysis = "⚠️ AI این بار جواب کامل نداد. لاگ Render رو چک کن (AI RAW). 2 دقیقه دیگه دوباره بزن.\nاین تحلیل مالی نیست."
 
         buf2, _ = draw_chart(df, zones)
         sup = [f"{z['price']:.1f}" for z in zones if z['type']=='support']
