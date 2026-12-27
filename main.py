@@ -28,7 +28,6 @@ def draw_chart(df, zones=None):
     fig.patch.set_facecolor('black')
     ax.set_facecolor('black')
 
-    # کندل‌ها
     for i, row in df_plot.iterrows():
         color = '#26a69a' if row['Close'] >= row['Open'] else '#ef5350'
         ax.plot([i, i], [row['Low'], row['High']], color=color, linewidth=1)
@@ -36,17 +35,15 @@ def draw_chart(df, zones=None):
         height = abs(row['Close'] - row['Open']) or 0.5
         ax.add_patch(patches.Rectangle((i-0.4, bottom), 0.8, height, facecolor=color, edgecolor=color))
 
-    # محدوده‌های حمایت / مقاومت از مبدا تا سمت راست
     if zones:
         for z in zones:
             try:
                 price = float(z['price'])
                 start_idx = int(z.get('from_index', 0))
-                # اگه AI شماره کندل رو اشتباه داد، محدودش کن
                 start_idx = max(0, min(start_idx, len(df_plot)-1))
             except:
                 continue
-            h = last_price * 0.0015  # ضخامت ناحیه حدود 0.15%
+            h = last_price * 0.0015
             color = 'green' if z['type'] == 'support' else 'red'
             rect = patches.Rectangle(
                 (start_idx - 0.5, price - h),
@@ -55,7 +52,6 @@ def draw_chart(df, zones=None):
                 facecolor=color, edgecolor=color, alpha=0.28, linewidth=0, zorder=1
             )
             ax.add_patch(rect)
-            # خط وسط ناحیه + قیمت
             ax.plot([start_idx, len(df_plot)+20], [price, price], color=color, linewidth=1.2, linestyle='--', alpha=0.9)
             ax.text(len(df_plot)+20.5, price, f" {price:.1f}", color=color, va='center', fontsize=10, fontweight='bold')
 
@@ -71,30 +67,18 @@ def draw_chart(df, zones=None):
     return buf, last_price
 
 def get_zones(df, chart_buf, last_price):
-    # برای AI، ما 120 کندل آخر رو با شماره می‌فرستیم تا from_index رو درست بده
     df_tail = df.tail(120).reset_index(drop=True)
     data_text = ""
-    for i, row in df_tail.tail(50).iterrows():
-        # شماره کندل در چارت 120 تایی
-        idx_in_chart = len(df_tail) - 50 + (i - df_tail.tail(50).index[0])
-        # ساده‌تر: شماره واقعی در df_tail
-        real_idx = df_tail.index.get_loc(i) if hasattr(df_tail.index, 'get_loc') else i
-        data_text += f"idx:{real_idx} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
-
+    for i in range(70, 120):
+        row = df_tail.iloc[i]
+        data_text += f"idx:{i} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
     prompt = f"""
-    تو تحلیلگر حرفه‌ای طلا هستی. قیمت الان: {last_price:.1f}
-    دیتای 50 کندل آخر با شماره کندل (idx از 0 تا 119):
+    قیمت الان: {last_price:.1f}
+    دیتای کندل‌ها (idx شماره کندل در چارت است):
     {data_text}
-    کارت: 2 حمایت مهم و 2 مقاومت مهم که قیمت چند بار بهشون خورده رو پیدا کن.
-    برای هر ناحیه، قیمت وسط ناحیه و شماره کندلی که ناحیه از اونجا ساخته شده (from_index) رو بده.
-    فقط و فقط این JSON رو برگردون، هیچ متن دیگه‌ای ننویس:
-    {{"zones": [
-      {{"type": "support", "price": 3642.0, "from_index": 30}},
-      {{"type": "support", "price": 3635.0, "from_index": 70}},
-      {{"type": "resistance", "price": 3652.0, "from_index": 15}},
-      {{"type": "resistance", "price": 3660.0, "from_index": 50}}
-    ]}}
-    قیمت‌ها رو فقط از جدول بردار، حدس نزن. from_index باید شماره کندلی باشه که کف/سقف اونجا تشکیل شده.
+    2 حمایت و 2 مقاومت مهم که قیمت چند بار به آن خورده را پیدا کن.
+    فقط این JSON را برگردان:
+    {{"zones": [{{"type": "support", "price": 3642.0, "from_index": 80}}, {{"type": "resistance", "price": 3652.0, "from_index": 75}}]}}
     """
     chart_buf.seek(0)
     img = Image.open(chart_buf)
@@ -102,21 +86,38 @@ def get_zones(df, chart_buf, last_price):
         try:
             res = client.models.generate_content(model=model, contents=[prompt, img])
             txt = res.text
-            m = re.search(r'\{.*\}', txt, re.DOTALL)
+            m = re.search(r'\{{.*\}}', txt, re.DOTALL)
             if m:
                 data = json.loads(m.group(0))
-                return data.get("zones", [])
+                zones = data.get("zones", [])
+                if len(zones) >= 2:
+                    return zones
         except Exception as e:
-            print(f"zone error {model}: {e}")
+            print(f"zone error: {e}")
             continue
-    return []
+    print("AI zone failed, using fallback")
+    return [
+        {"type": "support", "price": float(df_tail['Low'].tail(50).min()), "from_index": 70},
+        {"type": "resistance", "price": float(df_tail['High'].tail(50).max()), "from_index": 70},
+    ]
 
 def ai_text_analysis(df, chart_buf, last_price):
     tail = df.tail(20)
     data_text = ""
     for idx, row in tail.iterrows():
         data_text += f"{idx.strftime('%H:%M')} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
-    prompt = f"تو تحلیلگر حرفه‌ای طلا هستی. قیمت الان: {last_price:.1f}\nدیتا:\n{data_text}\nبه فارسی، کوتاه و کاربردی: روند، حمایت/مقاومت مهم، سناریو صعودی و نزولی. قیمت‌ها رو فقط از جدول بردار. در آخر بنویس: این تحلیل مالی نیست."
+    prompt = f"""
+    تو یک تحلیلگر حرفه‌ای طلا هستی.
+    این عکس چارت 5 دقیقه‌ای طلاست. قیمت دقیق الان: {last_price:.1f}
+    دیتای دقیق 20 کندل آخر:
+    {data_text}
+    کارت:
+    1. از روی شکل چارت، الگوها، سقف و کف های مهم و خط روند رو پیدا کن
+    2. برای هر حمایت/مقاومت، قیمت دقیق رو از روی جدول بالا بردار، نه از روی عکس
+    3. به فارسی، کامل ولی کاربردی تحلیل کن: روند چیه؟ حمایت/مقاومت مهم کجاست؟ سناریو صعودی و نزولی چیه؟ چه کندلی تایید میده؟
+    اخطار: قیمت ها رو حدس نزن. فقط از اعداد جدول استفاده کن.
+    در آخر بنویس: این تحلیل مالی نیست.
+    """
     chart_buf.seek(0)
     img = Image.open(chart_buf)
     for model in ["gemini-3.8-flash", "gemini-2.5-flash"]:
