@@ -6,3 +6,4 @@ google-genai
 Flask
 Pillow
 mplfinance
+six
