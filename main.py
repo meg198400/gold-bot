@@ -18,7 +18,8 @@ bot = telebot.TeleBot(BOT_TOKEN)
 client = genai.Client(api_key=GEMINI_KEY) if GEMINI_KEY else None
 
 def get_data():
-    df = yf.download("GC=F", period="1d", interval="5m", progress=False)
+    # 5 روز می‌گیریم که یکشنبه هم دیتای جمعه رو داشته باشیم
+    df = yf.download("GC=F", period="5d", interval="5m", progress=False)
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
     df = df.dropna()
@@ -44,15 +45,10 @@ def ai_vision_analysis(df, chart_buf, last_price):
     data_text = ""
     for idx, row in tail.iterrows():
         data_text += f"{idx.strftime('%H:%M')} O:{row['Open']:.1f} H:{row['High']:.1f} L:{row['Low']:.1f} C:{row['Close']:.1f}\n"
-    delta = df['Close'].diff()
-    gain = delta.where(delta > 0, 0).rolling(14).mean()
-    loss = -delta.where(delta < 0, 0).rolling(14).mean()
-    rsi = 100 - (100 / (1 + gain / loss))
-    rsi_val = float(rsi.iloc[-1])
+
     prompt = f"""
     تو یک تحلیلگر حرفه‌ای طلا هستی.
     این عکس چارت 5 دقیقه‌ای طلاست. قیمت دقیق الان: {last_price:.1f}
-    RSI(14) دقیق: {rsi_val:.1f}
     دیتای دقیق 20 کندل آخر (بهش اعتماد کن، از روی عکس قیمت حدس نزن):
     {data_text}
     کارت:
@@ -64,11 +60,20 @@ def ai_vision_analysis(df, chart_buf, last_price):
     """
     chart_buf.seek(0)
     img = Image.open(chart_buf)
-    response = client.models.generate_content(
-        model="gemini-3.8-flash",
-        contents=[prompt, img]
-    )
-    return response.text
+    # اگه یه مدل شلوغ بود، خودش میره سراغ مدل بعدی
+    models_to_try = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-3.5-flash-lite"]
+    last_error = None
+    for model_name in models_to_try:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=[prompt, img]
+            )
+            return response.text
+        except Exception as e:
+            last_error = e
+            continue
+    raise last_error
 
 @bot.message_handler(commands=['start'])
 def start(m):
@@ -92,6 +97,7 @@ def ai_handler(m):
         buf2 = io.BytesIO(buf.getvalue())
         text = ai_vision_analysis(df, buf2, last)
         buf.seek(0)
+        # عکس و متن جدا فرستاده میشن که ارور caption طولانی نده
         bot.send_photo(m.chat.id, buf, caption="🤖 تحلیل هوش مصنوعی 👇")
         bot.send_message(m.chat.id, text)
     except Exception as e:
