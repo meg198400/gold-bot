@@ -10,6 +10,7 @@ import pandas as pd
 from google import genai
 from PIL import Image
 from flask import Flask
+import mplfinance as mpf
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
@@ -26,17 +27,14 @@ def get_data():
     return df
 
 def draw_chart(df):
+    # فقط 120 کندل آخر = 10 ساعت آخر، که مثل یاهو تمیز دیده بشه
+    df = df.tail(120).copy()
     last_price = float(df['Close'].iloc[-1])
-    plt.figure(figsize=(12, 6))
-    plt.style.use('dark_background')
-    plt.plot(df.index, df['Close'], color='white', linewidth=1.2)
-    plt.axhline(last_price, color='yellow', linestyle='--', alpha=0.7)
-    plt.title(f'XAU/USD 5m - Price: {last_price:.1f}')
-    plt.grid(alpha=0.2)
-    plt.tight_layout()
+    # کندل سبز = صعودی، کندل قرمز = نزولی
+    mc = mpf.make_marketcolors(up='green', down='red', wick='white', edge='white', volume='gray')
+    s = mpf.make_mpf_style(base_mpf_style='nightclouds', marketcolors=mc)
     buf = io.BytesIO()
-    plt.savefig(buf, format='png')
-    plt.close()
+    mpf.plot(df, type='candle', style=s, title=f'XAU/USD 5m - Price: {last_price:.1f}', ylabel='Price', figsize=(12, 6), savefig=buf)
     buf.seek(0)
     return buf, last_price
 
